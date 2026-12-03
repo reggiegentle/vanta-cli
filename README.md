@@ -122,6 +122,7 @@ the parsed upstream row unchanged).
   required unless the tenant has exactly one framework.
 - `controls get <id>`: already includes status and evidence counts.
 - `controls tests <id>`
+- `controls test-links [--framework <id>] [--include-identifiers] [--json]` walks the control population and every linked test page through the throttled read client. A test shared across controls has the same reference within the report. Include identifiers to look up a policy-approval test across controls. This reports test dependencies. The policy editor shows direct policy links and their rationale.
 - `controls documents <id>`
 - `controls set-owner <control-id> --user-id <id> [--write] [--confirm <value>]`
 - `controls add-document <control-id> --document-id <id> [--write] [--confirm <value>]`
@@ -148,6 +149,9 @@ the parsed upstream row unchanged).
 
 - `policies list`
 - `policies get <id>`
+- `policies review [--include-identifiers] [--json]` reads every page and counts policies by their latest version status. Each row also shows the policy status, whether an approved version exists, and the most recent approval date. A draft can have an older approved version. Add `--include-identifiers` to include IDs and names in a private review queue.
+
+The [Manage API](https://developer.vanta.com/api-reference/policies/list-policies) provides policy metadata and references to approved documents. Draft body edits, approvals, and direct policy-to-control mappings are available in the Vanta policy editor.
 
 ### people
 

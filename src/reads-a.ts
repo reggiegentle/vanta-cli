@@ -236,6 +236,44 @@ export function registerControlsCommand(program: Command): Command {
     }, opts);
   });
 
+  cmd.command("test-links")
+    .description("List each control and its linked tests. Reads every page, one control at a time.")
+    .option("--framework <id>", "Restrict the control population to one framework.")
+    .option("--include-identifiers", "Include control and test IDs and names for private worklists.")
+    .option("--json", "Print machine-readable JSON output.")
+    .action(async (opts: { framework?: string; includeIdentifiers?: boolean; json?: boolean }) => {
+      await runJsonAction(async () => {
+        const client = await clientFor([SCOPE_READ]);
+        type Resource = { id: string; name?: string };
+        const query = { frameworkMatchesAny: opts.framework ? [opts.framework] : undefined };
+        const population = await client.paginate<Resource>("controls", query, { all: true });
+        const controls = unwrapPaginated(population, "controls test-links");
+        const results = [];
+        const testRefs = new Map<string, string>();
+        let linkCount = 0;
+        for (const [index, control] of controls.entries()) {
+          if (!control?.id) throw codeError("CHECK_FAILED", "Control has no ID for looking up tests.");
+          const page = await client.paginate<Resource & { status?: string }>(
+            `controls/${encodeURIComponent(control.id)}/tests`, {}, { all: true },
+          );
+          const linked = unwrapPaginated(page, "controls test-links (linked tests)");
+          const tests = linked.map((test) => {
+            if (!test?.id) throw codeError("CHECK_FAILED", "Linked test has no ID.");
+            const ref = testRefs.get(test.id) ?? String(safeRowMeta("test", testRefs.size, test).ref);
+            testRefs.set(test.id, ref);
+            return { ref, status: test.status ?? null, ...(opts.includeIdentifiers && { id: test.id, name: test.name }) };
+          });
+          results.push({
+            ...safeRowMeta("control", index, control),
+            ...(opts.includeIdentifiers && { id: control.id, name: control.name }),
+            tests,
+          });
+          linkCount += tests.length;
+        }
+        return { controlCount: controls.length, testCount: testRefs.size, linkCount, controls: results };
+      }, opts);
+    });
+
   pagingOptions(
     cmd.command("tests <id>").description("List a control's tests."),
   ).action(async (id: string, opts: ListOpts) => {
@@ -482,6 +520,41 @@ export function registerPoliciesCommand(program: Command): Command {
       return opts.raw ? rows : summarizePolicies(rows);
     }, opts);
   });
+
+  cmd.command("review")
+    .description("Review the latest version and approval history for every policy.")
+    .option("--include-identifiers", "Include policy IDs and names for private worklists.")
+    .option("--json", "Print machine-readable JSON output.")
+    .action(async (opts: { includeIdentifiers?: boolean; json?: boolean }) => {
+      await runJsonAction(async () => {
+        const client = await clientFor([SCOPE_READ]);
+        const result = await client.paginate<{
+          id?: string;
+          name?: string;
+          status?: string;
+          approvedAtDate?: string | null;
+          latestVersion?: { status?: string } | null;
+          latestApprovedVersion?: { versionId?: string } | null;
+        }>("policies", {}, { all: true });
+        const rows = unwrapPaginated(result, "policies review");
+        const counts = new Map<string, number>();
+        const policies = rows.map((row, index) => {
+          const versionStatus = row.latestVersion?.status ?? "UNKNOWN";
+          counts.set(versionStatus, (counts.get(versionStatus) ?? 0) + 1);
+          return {
+            ...safeRowMeta("policy", index, row),
+            ...(opts.includeIdentifiers && { id: row.id, name: row.name }),
+            versionStatus,
+            policyStatus: row.status ?? null,
+            hasApprovedVersion: row.latestApprovedVersion === undefined
+              ? null
+              : Boolean(row.latestApprovedVersion?.versionId),
+            approvedAtDate: row.approvedAtDate ?? null,
+          };
+        });
+        return { total: policies.length, byVersionStatus: Object.fromEntries(counts), policies };
+      }, opts);
+    });
 
   getOptions(
     cmd.command("get <id>").description("Get a policy by ID."),

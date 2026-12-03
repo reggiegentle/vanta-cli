@@ -133,3 +133,67 @@ test("documents list --status with an invalid value fails VALIDATION before any 
     assert.equal(fixture.requests.length, 0, "expected zero requests to reach the fixture server");
   });
 });
+
+test("policies review counts all pages and distinguishes a draft from its prior approval", async () => {
+  await withFixtureAndHome(async (fixture, env) => {
+    const current = {
+      id: "sample-access-policy", name: "Sample Access Policy", status: "OK",
+      approvedAtDate: "2025-01-14T00:00:00.000Z", latestVersion: { status: "DRAFT" },
+      latestApprovedVersion: { versionId: "sample-version" },
+    };
+    const page = (data, hasNextPage, endCursor) => ({
+      status: 200, body: { results: { data, pageInfo: { hasNextPage, endCursor } } },
+    });
+    fixture.forceNextResponse("policies", page([current], true, "cursor-2"));
+    fixture.forceNextResponse("policies", page([{ latestVersion: null }], false, null));
+    const result = parseOkData(await runCli(["policies", "review", "--json"], env));
+    assert.equal(result.total, 2);
+    assert.deepEqual(result.byVersionStatus, { DRAFT: 1, UNKNOWN: 1 });
+    assert.equal(result.policies[0].hasApprovedVersion, true);
+    assert.equal(result.policies[0].approvedAtDate, current.approvedAtDate);
+    assert.equal(result.policies[1].hasApprovedVersion, null);
+    assert.ok(!JSON.stringify(result).includes("sample-"));
+    assert.ok(!JSON.stringify(result).includes(current.name));
+
+    fixture.forceNextResponse("policies", page([{ ...current, latestApprovedVersion: null }], false, null));
+    const named = parseOkData(await runCli(["policies", "review", "--include-identifiers", "--json"], env));
+    assert.equal(named.policies[0].id, current.id);
+    assert.equal(named.policies[0].name, current.name);
+    assert.equal(named.policies[0].hasApprovedVersion, false);
+  });
+});
+
+test("controls test-links preserves shared tests, empty controls and framework scope", async () => {
+  await withFixtureAndHome(async (fixture, env) => {
+    const page = (data) => ({ status: 200, body: { results: { data, pageInfo: { hasNextPage: false, endCursor: null } } } });
+    const shared = { id: "test-shared", name: "Sample test", status: "OK" };
+    const ids = ["one", "two", "empty"];
+    fixture.forceNextResponse("controls", page(ids.map((id) => ({ id }))));
+    for (const id of ids) fixture.forceNextResponse(`controls/${id}/tests`, page(id === "empty" ? [] : [shared]));
+    const data = parseOkData(await runCli(["controls", "test-links", "--framework", "sample", "--json"], env));
+    assert.deepEqual([data.controlCount, data.testCount, data.linkCount], [3, 1, 2]);
+    assert.equal(data.controls[0].tests[0].ref, data.controls[1].tests[0].ref);
+    assert.deepEqual(data.controls[2].tests, []);
+    assert.ok(!JSON.stringify(data).includes(shared.name));
+    assert.ok(!JSON.stringify(data).includes(shared.id));
+    assert.ok(fixture.requests.some((r) => {
+      const url = new URL(r.path, "http://localhost");
+      return url.pathname === "/v1/controls" && url.searchParams.get("frameworkMatchesAny") === "sample";
+    }));
+
+    fixture.forceNextResponse("controls", page([{ id: ids[0] }]));
+    fixture.forceNextResponse("controls/one/tests", page([shared]));
+    const named = parseOkData(await runCli(["controls", "test-links", "--include-identifiers", "--json"], env));
+    assert.equal(named.controls[0].id, ids[0]);
+    assert.equal(named.controls[0].tests[0].id, shared.id);
+  });
+});
+
+test("controls test-links reports an incomplete lookup as a failure", async () => {
+  await withFixtureAndHome(async (fixture, env) => {
+    fixture.forceIncompletePage("controls/control-001/tests");
+    const result = await runCli(["controls", "test-links", "--json"], env);
+    assert.equal(JSON.parse(result.stdout).ok, false);
+    assert.notEqual(result.code, 0);
+  });
+});
